@@ -310,7 +310,12 @@ def main():
         attachments: list[tuple[bytes, str]] = []
         titles: list[str] = []
         for cid in course_ids:
-            result = _query_course(db, cid, sub_ids=sub_ids)
+            result = _query_course(
+                db,
+                cid,
+                sub_ids=sub_ids,
+                processed_after=args.processed_after or None,
+            )
             if result is None:
                 continue
             course_title, teacher, lectures = result
