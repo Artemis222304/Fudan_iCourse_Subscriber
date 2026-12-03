@@ -34,6 +34,17 @@ jobs:
         if: steps.cache-pip.outputs.cache-hit != 'true'
         run: pip install -r requirements.txt
 
+      - name: Install PDF dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk libpango-1.0-0 libcairo2
+          pip install weasyprint pygments
+          sudo mkdir -p /usr/local/share/fonts/custom
+          sudo cp assets/MSYH.TTC /usr/local/share/fonts/custom/
+          sudo cp assets/MSYHBD.TTC /usr/local/share/fonts/custom/
+          sudo cp assets/MSYHL.TTC /usr/local/share/fonts/custom/
+          sudo fc-cache -fv
+
       - name: Install ffmpeg
         run: |
           sudo apt-get update
@@ -161,6 +172,11 @@ jobs:
             echo "hash=none" >> $GITHUB_OUTPUT
           fi
 
+      - name: Record check start time
+        id: check-start
+        run: |
+          echo "timestamp=$(date -u +'%Y-%m-%dT%H:%M:%S')" >> "$GITHUB_OUTPUT"
+          
       - name: Run
         timeout-minutes: 350
         env:
@@ -182,6 +198,32 @@ jobs:
           unset SECRETS_CONTEXT
           python -u main.py
 
+      - name: Automatically export new summaries as PDF
+        if: success()
+        env:
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          RECEIVER_EMAIL: ${{ secrets.RECEIVER_EMAIL }}
+          COURSE_IDS: ${{ secrets.COURSE_IDS }}
+          CHECK_STARTED_AT: ${{ steps.check-start.outputs.timestamp }}
+        run: |
+          if [ -z "$COURSE_IDS" ]; then
+            echo "::error::COURSE_IDS is empty."
+            exit 1
+          fi
+
+          if [ -z "$CHECK_STARTED_AT" ]; then
+            echo "::error::CHECK_STARTED_AT is empty."
+            exit 1
+          fi
+
+          echo "Exporting summaries processed during this check."
+
+          python scripts/export_course.py \
+            --course-id "$COURSE_IDS" \
+            --pdf \
+            --processed-after "$CHECK_STARTED_AT"
+            
       - name: Deploy database to data branch
         if: always()
         env:
