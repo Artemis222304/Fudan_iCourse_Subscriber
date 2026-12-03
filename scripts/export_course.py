@@ -184,21 +184,20 @@ def _safe_filename(title: str) -> str:
     return "".join(c if c.isalnum() or c in " _-" else "_" for c in title)
 
 
-def _query_course(db: Database, course_id: str,
-                  sub_ids: list[str] | None = None) -> tuple[str, str, list[dict]] | None:
-    """Return ``(course_title, teacher, lectures)`` for *course_id*.
+def _query_course(
+    db: Database,
+    course_id: str,
+    sub_ids: list[str] | None = None,
+    processed_after: str | None = None,
+) -> tuple[str, str, list[dict]] | None:
+    """Return (course_title, teacher, lectures) for a course.
 
-    Returns ``None`` if the course is missing or has no summaries.
-
-    Args:
-        sub_ids: When provided, restrict the result to lectures whose
-                 ``sub_id`` is in the list.  String comparison — pass the
-                 same form the database stores (the schema treats sub_id
-                 as TEXT/INTEGER interchangeably).
+    Optionally filter lectures by sub_ids or processing timestamp.
     """
     course = db.conn.execute(
         "SELECT * FROM courses WHERE course_id = ?", (course_id,)
     ).fetchone()
+
     if not course:
         print(f"Course {course_id} not found in database – skipping.")
         return None
@@ -206,24 +205,43 @@ def _query_course(db: Database, course_id: str,
     course_title = course["title"]
     teacher = course["teacher"]
 
-    rows = db.conn.execute(
-        """SELECT sub_id, sub_title, date, summary
-           FROM lectures
-           WHERE course_id = ? AND summary IS NOT NULL
-           ORDER BY CAST(sub_id AS INTEGER) ASC""",
-        (course_id,),
-    ).fetchall()
+    sql = """
+        SELECT sub_id, sub_title, date, summary
+        FROM lectures
+        WHERE course_id = ? AND summary IS NOT NULL
+    """
+    params = [course_id]
+
+    if processed_after:
+        sql += """
+            AND processed_at IS NOT NULL
+            AND datetime(processed_at) >= datetime(?)
+        """
+        params.append(processed_after)
+
+    sql += " ORDER BY CAST(sub_id AS INTEGER) ASC"
+
+    rows = db.conn.execute(sql, params).fetchall()
     lectures = [dict(row) for row in rows]
 
     if sub_ids:
         wanted = {str(s) for s in sub_ids}
-        lectures = [lec for lec in lectures if str(lec["sub_id"]) in wanted]
+        lectures = [
+            lec for lec in lectures
+            if str(lec["sub_id"]) in wanted
+        ]
 
     if not lectures:
-        print(f"No summaries found for course {course_id} ({course_title}) – skipping.")
+        print(
+            f"No matching summaries found for course "
+            f"{course_id} ({course_title}) – skipping."
+        )
         return None
 
-    print(f"Found {len(lectures)} summarized lecture(s) for {course_title}.")
+    print(
+        f"Found {len(lectures)} summarized lecture(s) "
+        f"for {course_title}."
+    )
     return course_title, teacher, lectures
 
 
@@ -238,6 +256,11 @@ def main():
         help="Optional comma-separated sub_ids; when set, only those "
              "lectures are exported (used by the frontend's per-lecture "
              "selection in the export dialog)",
+    )
+    parser.add_argument(
+        "--processed-after",
+        default="",
+        help="Only export lectures processed at or after this ISO timestamp.",
     )
     parser.add_argument(
         "--pdf",
@@ -315,7 +338,12 @@ def main():
         attachments: list[tuple[bytes, str]] = []
         titles: list[str] = []
         for cid in course_ids:
-            result = _query_course(db, cid, sub_ids=sub_ids)
+            result = _query_course(
+                db,
+                cid,
+                sub_ids=sub_ids,
+                processed_after=args.processed_after or None,
+            )
             if result is None:
                 continue
             course_title, teacher, lectures = result
